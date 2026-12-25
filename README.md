@@ -1,133 +1,70 @@
-# MagpieBoard 看板 for Android
+# 🐦 MagpieBoard for Android
 
-<div align="center">
+面向 [Magpie](https://github.com/yetone/magpie) 网关的轻量开源 Android 看板。支持 Android 7.0+（建议更新系统 WebView），不依赖第三方运行库。手机直接连接你的局域网网关或 HTTPS 反向代理。
 
-# 🐦 MagpieBoard 看板
+## 2.0 有什么变化
 
-**面向 [yetone/magpie](https://github.com/yetone/magpie) 的轻量级开源 Android 监控与决策看板客户端**
+- **刷新更可靠**：路由页每次刷新都拉取近期请求。界面区分成功、部分数据不可用、鉴权失败和网络错误；失败时保留当前网关上次成功的结果并标出更新时间。应用进入后台会暂停自动刷新。
+- **网关切换不串数据**：切换立即清除旧网关的显示，迟到的响应不会覆盖当前网关。用量周期分别缓存，关闭自动刷新在重启后仍然有效。
+- **路由只显示网关实际返回的数据**：近期转发记录可回看；延时条按网关定义的时间点拆分，上下文占用标为估算。没有指标则显示 `—`。同供应商的额度快照不是历史候选名单。
+- **异步网络及更小的 WebView 权限**：原生侧并行请求，页面只从应用内载入；不加载外链、不自动跟随网关重定向，也不把密钥写入 WebView 存储。
 
-[![GitHub Release](https://img.shields.io/badge/Release-v1.0.0-blue?style=flat-square)](https://github.com/Jiao77/magpie-board-android/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-7.0%2B-brightgreen?style=flat-square&logo=android)](https://developer.android.com)
-[![Package Size](https://img.shields.io/badge/APK%20Size-57%20KB-orange?style=flat-square)](#-快速开始与下载)
+### 看板功能
 
-<p align="center">
-  随时随地通过<strong>局域网 (LAN)</strong> 或 <strong>Cloudflare Tunnel (HTTPS)</strong> 远程查看 Magpie AI 网关的账号额度、用量统计、实时路由决策与上下文窗口图谱。
-</p>
+| 页面 | 内容 |
+| --- | --- |
+| 额度 | 账号和窗口配额、重置时间、供应商读数状态、钱包余额（可识别的币种分开统计，共享钱包不重复计入） |
+| 用量 | 今日／近 7 天／近 30 天，费用、请求、Token、缓存命中率、趋势和排行榜 |
+| 路由 | 近期经网关转发的记录、拓扑、可用的延时和上下文数据，以及可搜索的模型目录 |
+| 明细 | 最近一批请求及错误筛选，区分失败与取消 |
 
-</div>
+以下为 **1.x 历史截图**（个人信息已遮盖），2.0 的状态提示和路由细节有所变化：
 
----
-
-## 页面预览
-
-| 账号额度 | 实时路由 | Cloudflare 远程配置 |
+| 账号额度 | 实时路由 | Cloudflare 配置 |
 | :---: | :---: | :---: |
-| <img src="screenshots/demo_quotas.png" alt="账号额度，邮箱和网关名称已脱敏" width="260"> | <img src="screenshots/demo_routing.png" alt="实时路由，邮箱和私人网关域名已脱敏" width="260"> | <img src="screenshots/demo_cloudflare.jpg" alt="Cloudflare Tunnel 远程配置示例" width="260"> |
+| <img src="screenshots/demo_quotas.png" alt="账号额度" width="260"> | <img src="screenshots/demo_routing.png" alt="实时路由" width="260"> | <img src="screenshots/demo_cloudflare.jpg" alt="Cloudflare Tunnel 配置示例" width="260"> |
 
-额度和路由截图已遮盖个人信息。Cloudflare 截图展示配置填写方式，使用示例域名 `https://magpie.example.com`，密钥留空。实际使用时，填写自己的 Tunnel 域名和网关密钥。
+## 安装
 
----
+- 正式包见 [GitHub Releases](https://github.com/Jiao77/magpie-board-android/releases)。仓库内的 [`v1.0.0` APK](release/MagpieBoard-v1.0.0.apk) 仅为历史归档，不包含 2.0 的修复。
+- 从当前源码构建的 2.0 测试包使用独立应用 ID，可与旧版并存，配置不共用。正式包覆盖安装时必须使用和旧版相同的签名证书；不要为了装测试包卸载旧版。
 
-## ✨ 核心特性
+## 连接 Magpie 网关
 
-### 1. 🔀 实时路由决策与拓扑分析 (Routing & Decisions)
-- **动态调用拓扑图**：还原 `[Agent 客户端]` &rarr; `[magpie 智能网关]` &rarr; `[目标供应商账号组]` 的调度流向。
-- **候选账号池与优先级仲裁**：清晰呈现该组启用的全部账号，直观标注当前响应账号（`回答了这个请求`）以及各备选账号状态、剩余额度与重置倒计时。
-- **决策链路溯源解释**：智能分析网关保持或切换账号的原因（如连续对话内锁定账号以复用厂商缓存）。
-- **延时时序切分条 (Latency Breakdown)**：将单次交互时间精准拆分为 **magpie 内部开销**、**请求发送**、**供应商首字响应 (TTFT)** 及 **流式输出耗时**。
-- **上下文窗口与提示词缓存图谱**：实时展示当前请求所占用的上下文大小（如 `398k / 1.05M tokens`）、缓存命中率（如 `99%`），并以图谱块展示提示词缓存、新增输入、输出结果及剩余可用空间。
-- **历史请求快照回放**：顶部提供快捷切换标签，支持回溯排查近期的每一次路由仲裁细节。
+1. 在网关开启局域网共享，例如运行 `magpie web --lan`，或按当前 Magpie 版本的「网络与共享」设置启用。记下网关地址和拥有所需看板权限的密钥。
+2. 在手机端添加网关配置。局域网填写网关主机的局域网 IP，例如 `http://192.168.1.10:3425`（不能填手机的 `localhost`）。远程访问可将 Cloudflare Tunnel 的 HTTPS 域名指向网关，例如 `https://magpie.example.com`。
+3. 点击「测试网关连通性」验证实际接口，再保存。权限受限的密钥可能能读请求明细，但不能读额度或用量；请以页面的接口提示为准。
 
-### 2. 📊 多账号额度实时看板 (Quotas)
-- **订阅套餐窗口监控**：全面兼容 Codex、Antigravity、Devin、GitHub Copilot 等多窗口配额机制，直观展示 5 小时、7 天窗口进度条与重置时间。
-- **按量钱包余额汇总**：支持 DeepSeek、OpenRouter、String AI、各类聚合转 API 平台的实时余额与赠款/充值拆分。
-- **隐私保护模式**：内置账号邮箱脱敏开关（一键打码显示为 `jia***77@gmail.com`）。
+HTTP 不加密，只应在可信局域网使用。远程连接请填写最终 HTTPS 地址，并使用 Android 系统信任的有效证书，不要使用需要再跳转的链接。地址可包含反代路径前缀，但不能包含用户名、密码、查询参数或片段。
 
-### 3. 📈 用量统计与趋势分析 (Usage)
-- **多维度周期切换**：支持“今日”、“近 7 天”与“近 30 天”用量一览。
-- **核心数据度量**：统计总花费、请求总数、输入/输出 Token、推理 Token、缓存读取量与缓存命中率。
-- **可视化时序图表**：24 小时每小时调用柱状分布图、模型调用排行榜及 Agent 客户端分布。
+## 从源码构建
 
-### 4. ⚙️ 多环境配置与便捷操作 (Settings)
-- **多网关独立管理**：可添加并保存多套网关配置（如 `家庭局域网`、`Cloudflare 远程`、`办公室服务器`），在顶部状态栏一键无缝切换。
-- **一键粘贴与显示**：输入框支持长按与原生“一键粘贴”按钮，无需繁琐输入超长 Key。
-- **连通性即时诊断**：填入配置后可一键执行握手测试，直观反馈网络延迟、网关版本与挂载模型数。
-- **通用纯净设计**：默认不包含任何私有预设，代码完全公开，所有人均可开箱即用。
+需要 Python 3、JDK 17 或 21、Android SDK Platform 35（或以上）和 Build-Tools 35。将 `ANDROID_HOME` 指向 SDK 目录：
 
----
-
-## 🚀 快速开始与下载
-
-### 1. 下载预编译 APK
-你可以直接下载仓库预编译好的已签名 APK（仅约 **57 KB**）：
-- [下载最新版 APK (release/MagpieBoard-v1.0.0.apk)](release/MagpieBoard-v1.0.0.apk)
-
-### 2. 通过 ADB 安装至手机
-确保手机已开启开发者选项与 USB / 无线调试：
-
-```bash
-adb install -r release/MagpieBoard-v1.0.0.apk
-```
-
----
-
-## 🔧 服务端配置准备 (Magpie Gateway)
-
-客户端通过 Magpie 的标准 API 接口与网关通信。启动或配置 Magpie 时请确认：
-
-### 1. 局域网访问 (LAN)
-在运行 Magpie 的主机终端中启动局域网模式：
-```bash
-magpie web --lan
-```
-或者修改配置文件 `~/.config/magpie/settings.json`，确保开启局域网监听：
-```json
-{
-  "lan": true
-}
-```
-
-### 2. 获取网关密钥 (Gateway Key)
-在 Magpie 配置文件 `~/.config/magpie/caller-keys.json` 或 `settings.json` 中可查阅分配的网关密钥（`lanKey`）。
-
-### 3. 公网远程访问 (Cloudflare Tunnel)
-若希望在离开家或办公室时仍可查看用量，可使用 Cloudflare Tunnel 将 Magpie 网关端口（默认为 `3425`）反向代理至自定义域名：
-```bash
-cloudflared tunnel run --url http://localhost:3425
-```
-手机端在网关地址中填入你的 HTTPS 域名（例如 `https://magpie.yourdomain.com`）即可。
-
----
-
-## 🛠 本地编译构建 (Build from Source)
-
-工程采用原生 Android 极简架构打包，提供两种便捷的编译方式：
-
-### 方式一：使用轻量级 Python 脚本秒级构建（推荐）
-配置好 `ANDROID_HOME` 环境变量后直接运行：
-```bash
+```sh
 python3 build_apk.py
+adb install -r app/build/standalone/MagpieBoard-v2.0.0-debug.apk
 ```
-*构建脚本将在约 1~2 秒内自动执行 aapt2 资源打包、javac 编译、d8 字节码转换、zipalign 对齐及自签名，并在 `release/` 目录下生成 APK。*
 
-### 方式二：使用 Android Studio 打开
-1. 打开 Android Studio，选择 **Open** 并导入本项目根目录；
-2. 等待 Gradle 同步完成后，点击 **Run** 或 **Build &rarr; Build Bundle(s) / APK(s)** 即可。
+脚本默认产出调试签名包，不会改写 `release/` 中的历史 APK。`--unsigned` 生成未签名包。正式包使用 `--release`，通过环境变量提供**已有**签名密钥：`MAGPIE_SIGNING_KEYSTORE`、`MAGPIE_SIGNING_ALIAS`、`MAGPIE_SIGNING_STORE_PASS`；如密钥密码不同，再设置 `MAGPIE_SIGNING_KEY_PASS`。脚本不会自动生成发布密钥。
 
----
+也可使用 Android Studio 打开仓库，或用 Gradle 8.9+（推荐 8.10.2，非 9.x）运行 `gradle :app:assembleDebug`。本项目不附带 Gradle Wrapper。
 
-## 🔒 隐私与安全性声明
+### 回归测试
 
-- **零第三方中转**：本客户端为 100% 独立离线架构，所有网络请求仅在你的手机与你所配置的 Magpie 网关之间直接进行。
-- **本地凭据存储**：网关地址与密钥均保存在 Android 系统原生的 `SharedPreferences` 私有存储中，绝不上传至任何外部服务。
+```sh
+node --test tests/*.test.cjs
+# 用真实 Chromium 界面和模拟 Android 桥接跑端到端用例（Node.js 22+）：
+CHROME_BIN=/path/to/chrome node --test tests/*.test.cjs
+```
 
----
+覆盖异步响应匹配、鉴权失败、缓存隔离、延时拆分与移动布局等；浏览器用例不替代 Android 真机和真实网关联调。
 
-## 📄 开源许可证
+## 隐私与权限
 
-本项目基于 [MIT 许可证](LICENSE) 开源。
+- 应用没有第三方中转或遥测。它只向配置的网关请求看板数据，不发送模型调用。
+- Android 上的网关地址和密钥保存在应用私有的 `SharedPreferences`，不复制到 WebView 存储，且应用关闭备份；不额外做应用级加密。从 1.x 覆盖升级时，清理旧 WebView 存储并保留原生配置。账号脱敏只影响看板显示，不改变网关返回的数据。
 
-## 鸣谢
+## 许可证与鸣谢
 
-- [LINUX DO](https://linux.do/)：真诚、友善、团结、专业的开源与技术讨论社区。
+本项目使用 [MIT 许可证](LICENSE)。感谢 [LINUX DO](https://linux.do/) 社区和 Magpie 上游项目。

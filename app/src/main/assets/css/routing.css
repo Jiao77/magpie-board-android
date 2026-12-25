@@ -63,10 +63,10 @@
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 10px 12px;
+  padding: 10px 5px;
   text-align: center;
-  flex-shrink: 0;
-  min-width: 80px;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .topo-node.agent {
@@ -95,19 +95,22 @@
   font-size: 12.5px;
   font-weight: 700;
   color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topo-node-sub {
   font-size: 10px;
   color: var(--text-dim);
   font-family: var(--font-mono);
-  max-width: 85px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .topo-arrow {
+  flex-shrink: 0;
   color: var(--border-active);
   font-size: 16px;
   font-weight: bold;
@@ -348,11 +351,11 @@
   transition: width 0.3s ease;
 }
 
-.timing-seg.magpie { background: #5C7CFA; }
-.timing-seg.sent { background: #F59E0B; }
-.timing-seg.provider { background: #8B5CF6; }
-.timing-seg.ttft { background: #10B981; }
-.timing-seg.flow { background: #06B6D4; }
+.timing-seg.magpie, .timing-legend-dot.magpie { background: #5C7CFA; }
+.timing-seg.sent, .timing-legend-dot.sent { background: #F59E0B; }
+.timing-seg.provider, .timing-legend-dot.provider { background: #8B5CF6; }
+.timing-seg.retry, .timing-legend-dot.retry { background: #EB7096; }
+.timing-seg.flow, .timing-legend-dot.flow { background: #06B6D4; }
 
 .timing-legend {
   display: flex;
