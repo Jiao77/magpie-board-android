@@ -1,0 +1,31 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test dashboard on Chromium
+        run: |
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
+          node --test tests/*.test.cjs
+      - name: Build an unsigned Android APK
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          python3 build_apk.py --unsigned

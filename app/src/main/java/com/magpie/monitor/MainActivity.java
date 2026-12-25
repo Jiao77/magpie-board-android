@@ -2,95 +2,145 @@ package com.magpie.monitor;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.os.Build;
+import android.net.Uri;
 import android.os.Bundle;
-import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
-import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-public class MainActivity extends Activity {
-    private WebView webView;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.util.Collections;
 
-    private static class MonitorWebViewClient extends WebViewClient {
-        private final MainActivity activity;
-        MonitorWebViewClient(MainActivity activity) {
-            this.activity = activity;
-        }
+public class MainActivity extends Activity {
+    static final String ASSET_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String INDEX_URL = ASSET_ORIGIN + "/index.html";
+    private WebView webView;
+    private WebAppInterface bridge;
+
+    private final class AssetsClient extends WebViewClient {
         @Override
-        public void onPageFinished(WebView view, String url) {
-            super.onPageFinished(view, url);
-            if (activity != null) {
-                activity.handleShowcaseIntent(activity.getIntent());
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return true;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            Uri uri = request.getUrl();
+            String path = uri.getEncodedPath();
+            if (!"GET".equals(request.getMethod()) || !"https".equals(uri.getScheme())
+                    || !"appassets.androidplatform.net".equals(uri.getEncodedAuthority()) || path == null) {
+                return notFound();
+            }
+            String mime;
+            switch (path) {
+                case "/index.html": mime = "text/html"; break;
+                case "/css/app.css":
+                case "/css/routing.css": mime = "text/css"; break;
+                case "/js/core.js":
+                case "/js/app.js": mime = "application/javascript"; break;
+                default: return notFound();
+            }
+            if (request.isForMainFrame() != "/index.html".equals(path)) return notFound();
+            try {
+                return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap(
+                        "Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                                + "style-src 'self' 'unsafe-inline'; img-src 'self'; "
+                                + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                        getAssets().open(path.substring(1)));
+            } catch (IOException ignored) {
+                return notFound();
             }
         }
+    }
+
+    private static WebResourceResponse notFound() {
+        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        Window window = getWindow();
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.parseColor("#0E0F12"));
-        window.setNavigationBarColor(Color.parseColor("#0E0F12"));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            View decor = window.getDecorView();
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        }
+        int background = Color.parseColor("#0E0F12");
+        getWindow().setStatusBarColor(background);
+        getWindow().setNavigationBarColor(background);
 
         webView = new WebView(this);
         setContentView(webView);
-
+        clearLegacyWebStorage();
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
-        settings.setAllowContentAccess(true);
-        settings.setAllowFileAccessFromFileURLs(true);
-        settings.setAllowUniversalAccessFromFileURLs(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setDomStorageEnabled(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportZoom(false);
         settings.setTextZoom(100);
+        webView.setBackgroundColor(background);
 
-        webView.setBackgroundColor(Color.parseColor("#0E0F12"));
-
-        webView.addJavascriptInterface(new WebAppInterface(this), "AndroidBridge");
-        webView.setWebChromeClient(new WebChromeClient());
-        webView.setWebViewClient(new MonitorWebViewClient(this));
-
-        webView.loadUrl("file:///android_asset/index.html");
+        bridge = new WebAppInterface(this, webView);
+        webView.addJavascriptInterface(bridge, "AndroidBridge");
+        webView.setWebViewClient(new AssetsClient());
+        webView.loadUrl(INDEX_URL);
     }
 
-    void handleShowcaseIntent(Intent intent) {
-        if (intent != null && intent.getStringExtra("showcase") != null && webView != null) {
-            final String mode = intent.getStringExtra("showcase");
-            webView.evaluateJavascript("window.renderCleanShowcase && window.renderCleanShowcase('" + mode + "')", null);
+    private void clearLegacyWebStorage() {
+        // 1.x mirrored credentials into the WebView's file-origin storage. The native
+        // preferences remain the source of truth and are not touched by this migration.
+        SharedPreferences migration = getSharedPreferences("magpie_migrations", MODE_PRIVATE);
+        if (!migration.getBoolean("cleared_web_storage_v2", false)) {
+            WebStorage.getInstance().deleteAllData();
+            migration.edit().putBoolean("cleared_web_storage_v2", true).apply();
         }
     }
 
     @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleShowcaseIntent(intent);
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+            webView.evaluateJavascript("window.setAndroidForeground && window.setAndroidForeground(true)", null);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.evaluateJavascript("window.setAndroidForeground && window.setAndroidForeground(false)", null);
+            webView.onPause();
+        }
+        super.onPause();
     }
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
+        if (webView == null) {
             super.onBackPressed();
+            return;
         }
+        webView.evaluateJavascript("Boolean(window.handleAndroidBack && window.handleAndroidBack())", handled -> {
+            if (!"true".equals(handled) && !isFinishing()) super.onBackPressed();
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (bridge != null) bridge.close();
+        if (webView != null) {
+            webView.removeJavascriptInterface("AndroidBridge");
+            setContentView(new android.widget.FrameLayout(this));
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }

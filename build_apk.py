@@ -1,145 +1,123 @@
-import os, sys, subprocess, shutil
+#!/usr/bin/env python3
+"""Build a local APK with Android SDK tools, without Gradle or project dependencies."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_DIR = os.path.join(ROOT_DIR, "app")
-SRC_DIR = os.path.join(APP_DIR, "src", "main")
-BUILD_DIR = os.path.join(APP_DIR, "build")
-GEN_DIR = os.path.join(BUILD_DIR, "gen")
-OBJ_DIR = os.path.join(BUILD_DIR, "obj")
-APK_DIR = os.path.join(BUILD_DIR, "apk")
-DIST_DIR = os.path.join(ROOT_DIR, "release")
+ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT / "app" / "src" / "main"
+BUILD = ROOT / "app" / "build" / "standalone"
+MANIFEST = SOURCE / "AndroidManifest.xml"
+ANDROID = "{http://schemas.android.com/apk/res/android}"
 
-# Locate Android SDK
-sdk_candidates = [
-    os.environ.get("ANDROID_HOME"),
-    os.environ.get("ANDROID_SDK_ROOT"),
-    os.path.join(ROOT_DIR, "..", "magpie-multi-sub2api", "work", "android-sdk"),
-    os.path.expanduser("~/Library/Android/sdk"),
-    "/opt/homebrew/share/android-commandlinetools"
-]
-SDK_DIR = None
-for cand in sdk_candidates:
-    if cand and os.path.exists(cand):
-        SDK_DIR = os.path.abspath(cand)
-        break
 
-if not SDK_DIR:
-    print("Error: Could not locate Android SDK. Please set ANDROID_HOME environment variable.")
-    sys.exit(1)
+def run(*command):
+    subprocess.run([str(arg) for arg in command], check=True)
 
-print(f"Using Android SDK at: {SDK_DIR}")
 
-# Clean obj and apk dirs
-if os.path.exists(OBJ_DIR):
-    shutil.rmtree(OBJ_DIR)
-if os.path.exists(APK_DIR):
-    shutil.rmtree(APK_DIR)
+def tool(directory, name):
+    options = (name + ".bat", name + ".exe", name) if os.name == "nt" else (name,)
+    for option in options:
+        path = directory / option
+        if path.is_file():
+            return path
+    raise SystemExit(f"Missing Android SDK tool: {name} ({directory})")
 
-for d in [GEN_DIR, OBJ_DIR, APK_DIR, DIST_DIR]:
-    os.makedirs(d, exist_ok=True)
 
-# Find build tools
-build_tools_dir = os.path.join(SDK_DIR, "build-tools")
-bt_versions = sorted(os.listdir(build_tools_dir)) if os.path.exists(build_tools_dir) else []
-if not bt_versions:
-    print("Error: No build-tools found in SDK.")
-    sys.exit(1)
-bt_dir = os.path.join(build_tools_dir, bt_versions[-1])
+def sdk_path():
+    explicit = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if explicit:
+        return Path(explicit).expanduser()
+    for candidate in (Path.home() / "Library/Android/sdk", Path.home() / "Android/Sdk",
+                      Path("/opt/homebrew/share/android-commandlinetools")):
+        if (candidate / "build-tools").is_dir():
+            return candidate
+    raise SystemExit("Set ANDROID_HOME to an Android SDK directory.")
 
-aapt2 = os.path.join(bt_dir, "aapt2")
-d8 = os.path.join(bt_dir, "d8")
-zipalign = os.path.join(bt_dir, "zipalign")
-apksigner = os.path.join(bt_dir, "apksigner")
 
-# Find android.jar
-platforms_dir = os.path.join(SDK_DIR, "platforms")
-plat_versions = sorted([p for p in os.listdir(platforms_dir) if p.startswith("android-")]) if os.path.exists(platforms_dir) else []
-if not plat_versions:
-    print("Error: No platform android.jar found in SDK.")
-    sys.exit(1)
-android_jar = os.path.join(platforms_dir, plat_versions[-1], "android.jar")
+def signing(mode):
+    if mode == "release":
+        path = os.environ.get("MAGPIE_SIGNING_KEYSTORE")
+        alias = os.environ.get("MAGPIE_SIGNING_ALIAS")
+        if not path or not Path(path).expanduser().is_file() or not alias or not os.environ.get("MAGPIE_SIGNING_STORE_PASS"):
+            raise SystemExit("Release builds require an existing MAGPIE_SIGNING_KEYSTORE, MAGPIE_SIGNING_ALIAS, "
+                             "and MAGPIE_SIGNING_STORE_PASS. Set MAGPIE_SIGNING_KEY_PASS if different.")
+        key_pass = "MAGPIE_SIGNING_KEY_PASS" if os.environ.get("MAGPIE_SIGNING_KEY_PASS") else "MAGPIE_SIGNING_STORE_PASS"
+        return ("--ks", Path(path).expanduser(), "--ks-key-alias", alias,
+                "--ks-pass", "env:MAGPIE_SIGNING_STORE_PASS", "--key-pass", f"env:{key_pass}")
 
-res_zip = os.path.join(BUILD_DIR, "res.zip")
-unaligned_apk = os.path.join(APK_DIR, "unaligned.apk")
-aligned_apk = os.path.join(APK_DIR, "aligned.apk")
-output_apk = os.path.join(DIST_DIR, "MagpieBoard-v1.0.0.apk")
+    # Standard Android debug credentials (not used for release signing).
+    path = Path(os.environ.get("ANDROID_USER_HOME") or Path.home() / ".android") / "debug.keystore"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        run("keytool", "-genkeypair", "-keystore", path, "-alias", "androiddebugkey",
+            "-storepass", "android", "-keypass", "android", "-keyalg", "RSA", "-keysize", 2048,
+            "-validity", 10000, "-dname", "CN=Android Debug,O=Android,C=US")
+    return ("--ks", path, "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android", "--key-pass", "pass:android")
 
-print("Step 1: Compiling resources with aapt2...")
-subprocess.check_call([
-    aapt2, "compile",
-    "--dir", os.path.join(SRC_DIR, "res"),
-    "-o", res_zip
-])
 
-print("Step 2: Linking resources and assets with aapt2...")
-subprocess.check_call([
-    aapt2, "link",
-    "-I", android_jar,
-    "--manifest", os.path.join(SRC_DIR, "AndroidManifest.xml"),
-    "-A", os.path.join(SRC_DIR, "assets"),
-    "-o", unaligned_apk,
-    "--java", GEN_DIR,
-    res_zip
-])
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", dest="mode", action="store_const", const="release", help="sign with your existing release key")
+    mode.add_argument("--unsigned", dest="mode", action="store_const", const="unsigned", help="only build and align")
+    parser.set_defaults(mode="debug")
+    args = parser.parse_args()
 
-print("Step 3: Compiling Java source files with javac...")
-java_files = [
-    os.path.join(GEN_DIR, "com", "magpie", "monitor", "R.java"),
-    os.path.join(SRC_DIR, "java", "com", "magpie", "monitor", "WebAppInterface.java"),
-    os.path.join(SRC_DIR, "java", "com", "magpie", "monitor", "MainActivity.java")
-]
-subprocess.check_call([
-    "javac", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-    "-bootclasspath", android_jar,
-    "-d", OBJ_DIR
-] + java_files)
+    manifest = ET.parse(MANIFEST).getroot()
+    version = manifest.attrib[ANDROID + "versionName"]
+    min_sdk = manifest.find("uses-sdk").attrib[ANDROID + "minSdkVersion"]
+    sdk = sdk_path()
+    build_tools = sdk / "build-tools"
+    platforms = sdk / "platforms"
+    versions = sorted((p for p in build_tools.glob("*") if re.fullmatch(r"\d+\.\d+\.\d+", p.name)),
+                      key=lambda p: tuple(map(int, p.name.split("."))))
+    installed = sorted((p for p in platforms.glob("android-*") if re.fullmatch(r"android-\d+", p.name)
+                        and (p / "android.jar").is_file()), key=lambda p: int(p.name.split("-")[1]))
+    if not versions or not installed:
+        raise SystemExit(f"Install Android SDK build-tools and an API 35+ platform in {sdk}.")
+    android_jar = installed[-1] / "android.jar"
+    if int(installed[-1].name.split("-")[1]) < 35:
+        raise SystemExit("Install an Android SDK API 35+ platform.")
+    aapt2, d8, zipalign, apksigner = (tool(versions[-1], name) for name in ("aapt2", "d8", "zipalign", "apksigner"))
+    sign_args = None if args.mode == "unsigned" else signing(args.mode)
 
-print("Step 4: Compiling class files to classes.dex with d8...")
-classes = []
-for root, _, files in os.walk(OBJ_DIR):
-    for f in files:
-        if f.endswith(".class") and not f.startswith("._"):
-            classes.append(os.path.join(root, f))
+    BUILD.mkdir(parents=True, exist_ok=True)
+    suffix = "" if args.mode == "release" else "-" + args.mode
+    output = BUILD / f"MagpieBoard-v{version}{suffix}.apk"
+    with tempfile.TemporaryDirectory(dir=BUILD) as temp_dir:
+        temp = Path(temp_dir)
+        gen, classes, dex = (temp / name for name in ("gen", "classes", "dex"))
+        for directory in (gen, classes, dex):
+            directory.mkdir()
+        resources = temp / "resources.zip"
+        raw_apk, aligned, signed = (temp / name for name in ("raw.apk", "aligned.apk", "signed.apk"))
+        run(aapt2, "compile", "--dir", SOURCE / "res", "-o", resources)
+        debug_flags = ["--debug-mode", "--rename-manifest-package", manifest.attrib["package"] + ".debug"] if args.mode == "debug" else []
+        run(aapt2, "link", "-I", android_jar, "--manifest", MANIFEST, "-A", SOURCE / "assets", "--java", gen,
+            "-o", raw_apk, *debug_flags, resources)
+        java = sorted((SOURCE / "java").rglob("*.java")) + sorted(gen.rglob("*.java"))
+        stubs = versions[-1] / "core-lambda-stubs.jar"
+        bootclasspath = os.pathsep.join(map(str, (android_jar, stubs)))
+        run("javac", "-encoding", "UTF-8", "-source", 8, "-target", 8, "-bootclasspath", bootclasspath, "-d", classes, *java)
+        run(d8, "--min-api", min_sdk, "--lib", android_jar, "--output", dex, *sorted(classes.rglob("*.class")))
+        with zipfile.ZipFile(raw_apk, "a", compression=zipfile.ZIP_DEFLATED) as apk:
+            for entry in sorted(dex.glob("classes*.dex")):
+                apk.write(entry, entry.name)
+        run(zipalign, "-f", 4, raw_apk, aligned)
+        run(zipalign, "-c", 4, aligned)
+        if sign_args:
+            run(apksigner, "sign", *sign_args, "--v4-signing-enabled", "false", "--out", signed, aligned)
+            run(apksigner, "verify", "-v", signed)
+        shutil.move(signed if sign_args else aligned, output)
+    print(f"{output.relative_to(ROOT)} ({output.stat().st_size / 1024:.1f} KiB)")
 
-subprocess.check_call([d8, "--lib", android_jar, "--output", APK_DIR] + classes)
 
-print("Step 5: Injecting classes.dex into APK package...")
-subprocess.check_call(["zip", "-j", unaligned_apk, os.path.join(APK_DIR, "classes.dex")])
-
-print("Step 6: Aligning APK with zipalign...")
-if os.path.exists(aligned_apk):
-    os.remove(aligned_apk)
-subprocess.check_call([zipalign, "-f", "-p", "4", unaligned_apk, aligned_apk])
-
-print("Step 7: Signing APK with apksigner...")
-keystore_path = os.path.join(BUILD_DIR, "magpie-release.keystore")
-if not os.path.exists(keystore_path):
-    subprocess.check_call([
-        "keytool", "-genkeypair", "-v", "-keystore", keystore_path,
-        "-alias", "magpiekey", "-storepass", "magpie123", "-keypass", "magpie123",
-        "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
-        "-dname", "CN=Magpie,OU=Monitor,O=Magpie,C=CN"
-    ])
-
-if os.path.exists(output_apk):
-    os.remove(output_apk)
-
-subprocess.check_call([
-    apksigner, "sign",
-    "--ks", keystore_path,
-    "--ks-pass", "pass:magpie123",
-    "--key-pass", "pass:magpie123",
-    "--out", output_apk,
-    aligned_apk
-])
-
-print("Step 8: Verifying APK signature...")
-subprocess.check_call([apksigner, "verify", "-v", output_apk])
-
-size_bytes = os.path.getsize(output_apk)
-size_mb = size_bytes / (1024 * 1024)
-print("\n" + "="*50)
-print(f"BUILD COMPLETED SUCCESSFULLY!")
-print(f"Artifact: {output_apk}")
-print(f"Size: {size_bytes} bytes ({size_mb:.2f} MB)")
-print("="*50)
+if __name__ == "__main__":
+    main()
