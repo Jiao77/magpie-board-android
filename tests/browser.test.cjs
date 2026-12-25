@@ -17,8 +17,9 @@ const files = new Map([
   ['/js/core.js', ['js/core.js', 'application/javascript']], ['/js/app.js', ['js/app.js', 'application/javascript']]
 ]);
 
-async function waitFor(predicate, description) {
-  for (let i = 0; i < 100; i++) {
+async function waitFor(predicate, description, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
     const result = await predicate();
     if (result) return result;
     await sleep(30);
@@ -63,10 +64,21 @@ test('mobile dashboard: refresh, stale data, routing history, profile isolation 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const proc = spawn(chrome, ['--headless', '--no-first-run', '--disable-background-networking', '--no-default-browser-check',
-    '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: 'ignore' });
+    '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'],
+  { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '', launchError;
+  proc.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
+  const exited = new Promise(resolve => {
+    proc.once('exit', resolve);
+    proc.once('error', err => { launchError = err; resolve(); });
+  });
   let socket;
   try {
-    const active = await waitFor(() => readFile(join(dir, 'DevToolsActivePort'), 'utf8').catch(() => ''), 'Chrome launch');
+    const active = await waitFor(() => {
+      if (launchError) throw launchError;
+      if (proc.exitCode != null || proc.signalCode != null) throw new Error('Chrome exited during startup');
+      return readFile(join(dir, 'DevToolsActivePort'), 'utf8').catch(() => '');
+    }, 'Chrome launch', 20000).catch(err => { throw new Error(`${err.message}\n${stderr}`); });
     const [port] = active.split('\n');
     const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
     socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
@@ -212,11 +224,10 @@ test('mobile dashboard: refresh, stale data, routing history, profile isolation 
     assert.deepEqual(errors, []);
   } finally {
     socket?.close();
-    const exited = proc.exitCode != null || proc.signalCode != null ? Promise.resolve() : once(proc, 'exit');
     proc.kill();
     await exited;
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
